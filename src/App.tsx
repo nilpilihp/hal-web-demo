@@ -1,12 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ApiStack, EndpointInfo, HandMetrics, InferenceResult } from './types';
-import { HALAPIService } from './services/api';
+import { HALAPIService, HealthUnavailableError } from './services/api';
 import MetricCard from './components/MetricCard';
 import StatusBlock from './components/StatusBlock';
 import ModelSelector from './components/ModelSelector';
 import Timeline from './components/Timeline';
 
 const ORGANIZATIONS: Record<ApiStack, string> = { prod: 'dev', dev: 'ergofactor' };
+const DEFAULT_VERSION = '0.7.0';
+const DOCUMENTED_MODELS: Record<ApiStack, EndpointInfo[]> = {
+  prod: [{ version: DEFAULT_VERSION, is_default: true }],
+  dev: [{ version: DEFAULT_VERSION, is_default: true }, { version: '0.8.1' }],
+};
 
 function handDetails(confidence?: number | null, metrics?: HandMetrics) {
   const details = [];
@@ -24,6 +29,7 @@ const App: React.FC = () => {
   const [api, setApi] = useState<HALAPIService | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [connectionMessage, setConnectionMessage] = useState('');
+  const [healthUnavailable, setHealthUnavailable] = useState(false);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -42,7 +48,7 @@ const App: React.FC = () => {
   const metadata = inferenceResult?.video_metadata;
   const poseData = subject?.pose_df;
   const poseKeys = subject?.pose_keys;
-  const vlmAnnotation = subject?.vlm_annotation;
+  const vlmAnnotation = inferenceResult?.version?.startsWith('0.8.') ? subject?.vlm_annotation : undefined;
 
   useEffect(() => {
     if (!videoFile) {
@@ -63,6 +69,7 @@ const App: React.FC = () => {
     setAvailableModels([]);
     setSelectedVersion('');
     setConnectionMessage('');
+    setHealthUnavailable(false);
   };
 
   const connect = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -89,10 +96,19 @@ const App: React.FC = () => {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Health check failed.';
       setConnectionMessage(message);
+      setHealthUnavailable(error instanceof HealthUnavailableError);
       addLog(message);
     } finally {
       setConnecting(false);
     }
+  };
+
+  const useDocumentedModels = () => {
+    setAvailableModels(DOCUMENTED_MODELS[stack]);
+    setSelectedVersion(DEFAULT_VERSION);
+    setApi(new HALAPIService(stack, organization.trim(), apiKey.trim()));
+    setHealthUnavailable(false);
+    setConnectionMessage('Using documented models. The API will check your key on the next job request.');
   };
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -429,9 +445,9 @@ const App: React.FC = () => {
           {vlmAnnotation && (
             <Timeline
               annotation={vlmAnnotation}
-              onSeek={videoUrl ? seconds => {
-                if (videoRef.current) videoRef.current.currentTime = seconds;
-              } : undefined}
+              resultDuration={metadata?.fps && metadata.total_frames ? metadata.total_frames / metadata.fps : undefined}
+              videoRef={videoRef}
+              videoUrl={videoUrl}
             />
           )}
 
@@ -498,6 +514,12 @@ const App: React.FC = () => {
               </button>
             </fieldset>
             {connectionMessage && <p role="status" className="text-sm text-zinc-300">{connectionMessage}</p>}
+            {healthUnavailable && (
+              <button type="button" onClick={useDocumentedModels}
+                className="rounded-lg border border-zinc-700 px-4 py-2 text-sm font-medium hover:bg-zinc-800">
+                Use documented models
+              </button>
+            )}
             {availableModels.length > 0 && (
               <div className="space-y-2">
                 <h3 className="text-xs font-bold uppercase tracking-widest text-zinc-400">Inference model</h3>

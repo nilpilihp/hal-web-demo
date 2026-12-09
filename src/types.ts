@@ -33,6 +33,7 @@ export interface Subject {
 }
 
 export interface VlmAnnotation {
+  duration_s?: number;
   notes?: string;
   work?: [start: number, end: number][];
   elements?: [start: number, end: number, rule: string, onset: string][];

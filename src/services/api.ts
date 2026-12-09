@@ -9,6 +9,10 @@ import type {
 
 const API_BASE_URL = 'https://ue7v1pazxb.execute-api.us-west-2.amazonaws.com';
 
+const HEALTH_TIMEOUT_MS = 35_000;
+
+export class HealthUnavailableError extends Error {}
+
 const delay = (milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds));
 
 interface ApiErrorBody {
@@ -44,16 +48,31 @@ export class HALAPIService {
     this.apiKey = apiKey;
   }
 
-  private request(path: string, version?: string): Promise<Response> {
+  private request(path: string, version?: string, signal?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = { 'x-api-key': this.apiKey };
     if (version) headers['x-api-version'] = version;
-    return fetch(`${this.baseUrl}${path}`, { headers, cache: 'no-store' });
+    return fetch(`${this.baseUrl}${path}`, { headers, cache: 'no-store', signal });
   }
 
   async getHealth(): Promise<HealthResponse> {
-    const response = await this.request('/health');
-    if (!response.ok) throw apiError(response, await readError(response), 'Health check');
-    return response.json();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+    try {
+      const response = await this.request('/health', undefined, controller.signal);
+      if (response.status >= 500) {
+        throw new HealthUnavailableError(`The health endpoint is unavailable (HTTP ${response.status}).`);
+      }
+      if (!response.ok) throw apiError(response, await readError(response), 'Health check');
+      return await response.json();
+    } catch (error) {
+      if (controller.signal.aborted) throw new HealthUnavailableError('The health check timed out.');
+      if (error instanceof TypeError) {
+        throw new HealthUnavailableError('The browser could not read a response from the health endpoint.');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async uploadVideo(videoFile: File, version: string): Promise<UploadResponse> {
