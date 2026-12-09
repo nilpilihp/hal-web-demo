@@ -1,222 +1,181 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { InferenceResult, ModelInfo, Subject } from './types';
+import React, { useEffect, useRef, useState } from 'react';
+import type { ApiStack, EndpointInfo, HandMetrics, InferenceResult } from './types';
 import { HALAPIService } from './services/api';
 import MetricCard from './components/MetricCard';
 import StatusBlock from './components/StatusBlock';
 import ModelSelector from './components/ModelSelector';
 import Timeline from './components/Timeline';
 
-const DEFAULT_MODELS: ModelInfo[] = [
-  { version: '0.6.0', status: 'Offline', instances: 0, endpointName: '', offline: true },
-  { version: '0.5.1', status: 'Offline', instances: 0, endpointName: '', offline: true },
-  { version: '0.4.3', status: 'Offline', instances: 0, endpointName: '', offline: true },
-];
+const ORGANIZATIONS: Record<ApiStack, string> = { prod: 'dev', dev: 'ergofactor' };
+
+function handDetails(confidence?: number | null, metrics?: HandMetrics) {
+  const details = [];
+  if (typeof confidence === 'number') details.push(`Confidence: ${(confidence * 100).toFixed(0)}%`);
+  if (typeof metrics?.n_reps === 'number') details.push(`${metrics.n_reps} reps`);
+  if (typeof metrics?.duty_cycle === 'number') details.push(`Duty cycle: ${metrics.duty_cycle.toFixed(1)}`);
+  if (typeof metrics?.frequency_hz === 'number') details.push(`${metrics.frequency_hz.toFixed(1)} Hz`);
+  return details.join(' | ');
+}
 
 const App: React.FC = () => {
-  const [apiKey, setApiKey] = useState<string | null>(null);
+  const [stack, setStack] = useState<ApiStack>('prod');
+  const [organization, setOrganization] = useState(ORGANIZATIONS.prod);
+  const [apiKey, setApiKey] = useState('');
+  const [api, setApi] = useState<HALAPIService | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [connectionMessage, setConnectionMessage] = useState('');
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [isUploading, setIsUploading] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [inferenceResult, setInferenceResult] = useState<InferenceResult | null>(null);
-  const [availableModels, setAvailableModels] = useState<ModelInfo[]>(DEFAULT_MODELS);
-  const [selectedVersion, setSelectedVersion] = useState<string>('0.6.0');
-  const [uploadMessage, setUploadMessage] = useState('Waiting for API key...');
-  const [statusMessage, setStatusMessage] = useState('No updates yet.');
-  const [downloadMessage, setDownloadMessage] = useState('Waiting...');
-  const [currentGuid, setCurrentGuid] = useState<string | null>(null);
+  const [availableModels, setAvailableModels] = useState<EndpointInfo[]>([]);
+  const [selectedVersion, setSelectedVersion] = useState('');
+  const [uploadMessage, setUploadMessage] = useState('Select an MP4 to upload.');
+  const [statusMessage, setStatusMessage] = useState('No job selected.');
+  const [downloadMessage, setDownloadMessage] = useState('Waiting for a result.');
   const [logs, setLogs] = useState<string[]>([]);
-  const [poseData, setPoseData] = useState<Record<string, number[]>>({});
-  const [poseKeys, setPoseKeys] = useState<string[]>([]);
-  const [currentTime, setCurrentTime] = useState(0);
-  
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const apiService = useRef<HALAPIService | null>(null);
   const animationFrameRef = useRef<number | null>(null);
-
-  const addLog = (message: string) => {
-    const timestamp = new Date().toLocaleTimeString();
-    const logEntry = `[${timestamp}] ${message}`;
-    setLogs(prev => [...prev, logEntry]);
-    console.log(logEntry);
-  };
+  const subject = inferenceResult?.subjects?.[0];
+  const metadata = inferenceResult?.video_metadata;
+  const poseData = subject?.pose_df;
+  const poseKeys = subject?.pose_keys;
+  const vlmAnnotation = subject?.vlm_annotation;
 
   useEffect(() => {
-    // Prompt for API key on mount
-    const key = prompt('Enter your HAL API key (or click Cancel to skip):');
-    if (key && key.trim()) {
-      setApiKey(key.trim());
-      apiService.current = new HALAPIService(key.trim());
-      setUploadMessage('API key set. Select a video to begin, or visualize a previous run.');
-      addLog('API key set. Fetching available models...');
-      fetchAvailableModels();
-    } else {
-      setApiKey('no-key-provided');
-      setUploadMessage('No API key provided. Features will be limited.');
-      addLog('No API key provided. Running in degraded mode.');
+    if (!videoFile) {
+      setVideoUrl(null);
+      return;
     }
-  }, []);
+    const url = URL.createObjectURL(videoFile);
+    setVideoUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [videoFile]);
 
-  const fetchAvailableModels = async () => {
-    if (!apiService.current) return;
+  const addLog = (message: string) => {
+    setLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${message}`]);
+  };
+
+  const resetConnection = () => {
+    setApi(null);
+    setAvailableModels([]);
+    setSelectedVersion('');
+    setConnectionMessage('');
+  };
+
+  const connect = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!organization.trim() || !apiKey.trim() || connecting || busy) return;
+
+    resetConnection();
+    setConnecting(true);
+    setConnectionMessage('Checking API health…');
+    const client = new HALAPIService(stack, organization.trim(), apiKey.trim());
 
     try {
-      const health = await apiService.current.getHealth();
-      const endpoints = health.endpoints || [];
-      
-      const models: ModelInfo[] = endpoints.map(ep => ({
-        version: ep.version,
-        status: ep.endpoint_status || 'Unknown',
-        instances: ep.num_endpoint_instances || 0,
-        endpointName: ep.endpoint_name || '',
-        offline: false
-      }));
-
-      models.sort((a, b) => b.version.localeCompare(a.version, undefined, { numeric: true }));
-      
-      setAvailableModels(models.length > 0 ? models : DEFAULT_MODELS);
-      
-      const preferred = models.find(m => m.status === 'InService' && m.instances > 0);
-      if (preferred) {
-        setSelectedVersion(preferred.version);
-        addLog(`Available models loaded. Using ${preferred.version}`);
-      } else if (models.length > 0) {
-        setSelectedVersion(models[0].version);
-        addLog(`Available models loaded. Defaulting to ${models[0].version}`);
-      }
-    } catch (error: any) {
-      addLog(`Health check error: ${error.message}`);
-      setAvailableModels(DEFAULT_MODELS);
+      const health = await client.getHealth();
+      if (health.env && health.env !== stack) throw new Error('The API responded from a different stack.');
+      const models = health.endpoints ?? [];
+      const defaultModel = models.find(model => model.version === health.default_version)
+        ?? models.find(model => model.is_default)
+        ?? models[0];
+      setAvailableModels(models);
+      setSelectedVersion(defaultModel?.version ?? '');
+      setApi(client);
+      setConnectionMessage(defaultModel ? 'Connected.' : 'Connected. No models were reported.');
+      addLog(`Connected to ${stack === 'prod' ? 'production' : 'development'} as organization ${organization.trim()}.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Health check failed.';
+      setConnectionMessage(message);
+      addLog(message);
+    } finally {
+      setConnecting(false);
     }
   };
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setVideoFile(file);
-      const url = URL.createObjectURL(file);
-      setVideoUrl(url);
-      setInferenceResult(null);
-      setPoseData({});
-      setPoseKeys([]);
-      setUploadMessage(`Selected: ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB). Ready for upload.`);
-      setStatusMessage('Video file selected.');
-      setDownloadMessage('Waiting...');
-      addLog(`Video selected: ${file.name}`);
+  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setInferenceResult(null);
+    setDownloadMessage('Waiting for a result.');
+    if (!/\.mp4$/i.test(file.name) && file.type !== 'video/mp4') {
+      setVideoFile(null);
+      setUploadMessage('Select an MP4 video.');
+      setStatusMessage('No job selected.');
+      event.target.value = '';
+      return;
     }
+    setVideoFile(file);
+    setUploadMessage(`Selected: ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB).`);
+    setStatusMessage('Video ready to upload.');
+  };
+
+  const loadResult = async (client: HALAPIService, guid: string) => {
+    const result = await client.downloadResults(guid, seconds => {
+      setDownloadMessage(`Result pending. Retrying in ${seconds} seconds…`);
+    });
+    if (result.status === 'error') throw new Error(result.message || 'Inference failed.');
+    setInferenceResult(result);
+    setStatusMessage(`Job complete. GUID: ${guid}\n${stack === 'prod' ? 'Production' : 'Development'} / ${organization.trim()}`);
+    setDownloadMessage(result.subjects?.length
+      ? `Results ready (${result.version}).`
+      : result.message || 'The result contains no subject data.');
+    addLog(`Loaded result for ${guid} (${result.version}).`);
   };
 
   const handleUpload = async () => {
-    if (!videoFile || !apiService.current) {
-      addLog('Upload requires video and API key');
-      return;
-    }
+    if (!videoFile || !api || !selectedVersion || busy) return;
 
-    setIsUploading(true);
-    setUploadMessage('Starting upload...');
-    setStatusMessage('Uploading video...');
-    setDownloadMessage('Awaiting processing...');
-    addLog('Upload process started');
+    setBusy(true);
+    setInferenceResult(null);
+    setUploadMessage('Uploading video…');
+    setStatusMessage('Initializing job…');
+    setDownloadMessage('Waiting for processing.');
 
+    let uploaded = false;
     try {
-      const uploadData = await apiService.current.uploadVideo(videoFile, selectedVersion);
-      setCurrentGuid(uploadData.guid);
-      setUploadMessage(`Video uploaded. GUID: ${uploadData.guid}`);
-      addLog(`Upload complete. GUID: ${uploadData.guid}`);
-      
-      setIsProcessing(true);
-      setStatusMessage('Processing started...');
-      addLog('Starting status polling');
-
-      await apiService.current.pollUntilComplete(
-        uploadData.guid,
-        (status, attempt) => {
-          setStatusMessage(`Status: ${status} (Check #${attempt})`);
-          addLog(`Status check #${attempt}: ${status}`);
-        }
-      );
-
-      setStatusMessage('Processing complete');
-      setDownloadMessage('Downloading results...');
-      addLog('Processing complete. Fetching results');
-
-      const results = await apiService.current.downloadResults(uploadData.guid);
-      applyInferenceResults(results);
-      
-    } catch (error: any) {
-      setUploadMessage(`Error: ${error.message}`);
-      addLog(`Upload/processing error: ${error.message}`);
+      const job = await api.uploadVideo(videoFile, selectedVersion);
+      uploaded = true;
+      setUploadMessage(`Video uploaded. GUID: ${job.guid}`);
+      addLog(`Uploaded job ${job.guid} using model ${job.version}.`);
+      await api.pollUntilComplete(job.guid, (status, attempt) => {
+        setStatusMessage(`Status: ${status.status} (check ${attempt})${status.message ? `\n${status.message}` : ''}`);
+        addLog(`Status check ${attempt}: ${status.status}.`);
+      });
+      setDownloadMessage('Downloading results…');
+      await loadResult(api, job.guid);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Analysis failed.';
+      if (!uploaded) setUploadMessage('Upload stopped.');
+      setStatusMessage(message);
+      setDownloadMessage('Result unavailable.');
+      addLog(message);
     } finally {
-      setIsUploading(false);
-      setIsProcessing(false);
+      setBusy(false);
     }
   };
 
   const handleVisualize = async () => {
-    const uid = prompt('Enter the UID (GUID) from a previous run:');
-    if (!uid || !uid.trim()) {
-      addLog('Visualization cancelled: No UID provided');
-      return;
-    }
+    if (!api || busy) return;
+    const guid = prompt('Enter a job GUID from the selected stack and organization:')?.trim();
+    if (!guid) return;
 
-    if (!apiService.current) {
-      alert('API key required for visualization');
-      return;
-    }
-
-    const trimmedUid = uid.trim();
-    setIsProcessing(true);
-    setUploadMessage('Fetching results from AWS...');
-    setStatusMessage('Downloading from previous run...');
-    setDownloadMessage('Loading results...');
-    addLog(`Visualizing previous run: ${trimmedUid}`);
+    setBusy(true);
+    setInferenceResult(null);
+    setStatusMessage(`Looking up job ${guid}…`);
+    setDownloadMessage('Downloading results…');
 
     try {
-      const results = await apiService.current.downloadResults(trimmedUid);
-      applyInferenceResults(results);
-    } catch (error: any) {
-      setUploadMessage(`Error: ${error.message}`);
-      setStatusMessage('Visualization failed');
-      setDownloadMessage(`Error: ${error.message}`);
-      addLog(`Visualization error: ${error.message}`);
+      await loadResult(api, guid);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Result lookup failed.';
+      setStatusMessage(message);
+      setDownloadMessage('Result unavailable.');
+      addLog(message);
     } finally {
-      setIsProcessing(false);
-    }
-  };
-
-  const applyInferenceResults = (results: InferenceResult) => {
-    setInferenceResult(results);
-    
-    const subject: Subject | undefined = results.subjects?.[0];
-    if (subject) {
-      setPoseData(subject.pose_df || {});
-      setPoseKeys(subject.pose_keys || []);
-      
-      const formatConf = (val: number) => `${(val * 100).toFixed(0)}%`;
-      setDownloadMessage(
-        `Results ready (${results.version})\nRight: HAL=${subject.right_prediction} (${formatConf(subject.right_confidence)})\nLeft: HAL=${subject.left_prediction} (${formatConf(subject.left_confidence)})`
-      );
-      
-      if (results.warnings?.length > 0) {
-        setDownloadMessage(prev => prev + `\n⚠️ ${results.warnings.join(' | ')}`);
-      }
-      
-      addLog(`Results applied. Version: ${results.version}`);
-      
-      // Auto-play video if available
-      if (videoRef.current && videoRef.current.paused) {
-        videoRef.current.play().catch(() => {});
-      }
-    } else {
-      setDownloadMessage('No subject data found in results');
-      addLog('Results missing subject data');
-    }
-  };
-
-  const handleTimeUpdate = () => {
-    if (videoRef.current) {
-      setCurrentTime(videoRef.current.currentTime);
+      setBusy(false);
     }
   };
 
@@ -258,17 +217,23 @@ const App: React.FC = () => {
     video.addEventListener('play', handlePlay);
     video.addEventListener('pause', handlePause);
     video.addEventListener('seeked', handleSeeked);
+    video.addEventListener('loadedmetadata', handleSeeked);
+    const resize = new ResizeObserver(drawKeypoints);
+    resize.observe(video);
+    handleSeeked();
 
     return () => {
       video.removeEventListener('play', handlePlay);
       video.removeEventListener('pause', handlePause);
       video.removeEventListener('seeked', handleSeeked);
+      video.removeEventListener('loadedmetadata', handleSeeked);
+      resize.disconnect();
       stopRenderLoop();
     };
-  }, [poseData, poseKeys, inferenceResult]);
+  }, [videoUrl, poseData, poseKeys, metadata]);
 
   const drawKeypoints = () => {
-    if (!videoRef.current || !canvasRef.current || !poseKeys.length || Object.keys(poseData).length === 0) {
+    if (!videoRef.current || !canvasRef.current || !poseKeys?.length || !poseData) {
       return;
     }
 
@@ -277,33 +242,36 @@ const App: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Set canvas size to match video display size
-    const rect = video.getBoundingClientRect();
-    canvas.width = rect.width;
-    canvas.height = rect.height;
-    canvas.style.width = `${rect.width}px`;
-    canvas.style.height = `${rect.height}px`;
+    const width = video.clientWidth;
+    const height = video.clientHeight;
+    if (!width || !height || !video.videoWidth || !video.videoHeight) return;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    ctx.resetTransform();
+    ctx.clearRect(0, 0, width, height);
 
-    // Calculate current frame
-    const fps = inferenceResult?.video_metadata?.fps || 30;
-    const currentFrame = Math.floor(video.currentTime * fps);
-    const frameData = poseData[currentFrame] || poseData[currentFrame.toString()];
-
+    const frame = Math.floor(video.currentTime * (metadata?.fps || 30));
+    const frameData = poseData[frame];
     if (!Array.isArray(frameData)) return;
 
-    // Map pose data
     const pose: Record<string, number> = {};
-    poseKeys.forEach((key, idx) => {
-      pose[key] = frameData[idx];
+    poseKeys.forEach((key, index) => {
+      const value = frameData[index];
+      if (typeof value === 'number' && Number.isFinite(value)) pose[key] = value;
     });
 
-    // Scale coordinates
-    const videoWidth = inferenceResult?.video_metadata?.width || video.videoWidth || 1;
-    const videoHeight = inferenceResult?.video_metadata?.height || video.videoHeight || 1;
-    const scaleX = canvas.width / videoWidth;
-    const scaleY = canvas.height / videoHeight;
+    // The video uses object-contain. Position the overlay inside its letterbox.
+    const fit = Math.min(width / video.videoWidth, height / video.videoHeight);
+    const displayWidth = video.videoWidth * fit;
+    const displayHeight = video.videoHeight * fit;
+    ctx.save();
+    ctx.translate((width - displayWidth) / 2, (height - displayHeight) / 2);
+    ctx.beginPath();
+    ctx.rect(0, 0, displayWidth, displayHeight);
+    ctx.clip();
+    const scaleX = displayWidth / (metadata?.width || video.videoWidth);
+    const scaleY = displayHeight / (metadata?.height || video.videoHeight);
 
     // Draw bounding box
     if (pose.Box_X1 !== undefined && pose.Box_Y1 !== undefined && pose.Box_X2 !== undefined && pose.Box_Y2 !== undefined) {
@@ -331,31 +299,25 @@ const App: React.FC = () => {
       x: pose[j.x] * scaleX,
       y: pose[j.y] * scaleY,
       name: j.name
-    })).filter(p => !isNaN(p.x) && !isNaN(p.y));
+    })).map(point => Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null);
 
-    // Draw skeleton
     ctx.strokeStyle = 'rgba(255, 0, 0, 0.7)';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    // Left arm
-    if (points[0] && points[2] && points[4]) {
-      ctx.moveTo(points[0].x, points[0].y);
-      ctx.lineTo(points[2].x, points[2].y);
-      ctx.lineTo(points[4].x, points[4].y);
-    }
-    // Right arm
-    if (points[1] && points[3] && points[5]) {
-      ctx.moveTo(points[1].x, points[1].y);
-      ctx.lineTo(points[3].x, points[3].y);
-      ctx.lineTo(points[5].x, points[5].y);
+    for (const [from, to] of [[0, 2], [2, 4], [1, 3], [3, 5]]) {
+      const first = points[from];
+      const second = points[to];
+      if (!first || !second) continue;
+      ctx.moveTo(first.x, first.y);
+      ctx.lineTo(second.x, second.y);
     }
     ctx.stroke();
 
-    // Draw points
     ctx.fillStyle = 'rgba(0, 255, 0, 0.9)';
-    points.forEach(p => {
+    points.forEach(point => {
+      if (!point) return;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+      ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
       ctx.fill();
     });
 
@@ -391,13 +353,12 @@ const App: React.FC = () => {
         }
       });
     });
+    ctx.restore();
   };
-
-  const subject = inferenceResult?.subjects?.[0];
 
   return (
     <div className="min-h-screen bg-black text-zinc-100 p-6">
-      <header className="max-w-7xl mx-auto flex justify-between items-center mb-8 border-b border-zinc-800 pb-6">
+      <header className="max-w-7xl mx-auto flex flex-wrap gap-4 justify-between items-center mb-8 border-b border-zinc-800 pb-6">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
             <span className="bg-emerald-600 w-2 h-8 rounded-full"></span>
@@ -407,10 +368,11 @@ const App: React.FC = () => {
             Industrial Hand Activity Level Analyzer
           </p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <input
             type="file"
-            accept="video/*"
+            accept=".mp4,video/mp4"
+            disabled={busy}
             onChange={handleFileSelect}
             id="video-upload"
             className="hidden"
@@ -423,14 +385,14 @@ const App: React.FC = () => {
           </label>
           <button
             onClick={handleUpload}
-            disabled={!videoFile || !apiKey || isUploading || isProcessing}
+            disabled={!videoFile || !api || !selectedVersion || busy || connecting}
             className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-sm font-medium rounded-lg transition-all shadow-[0_0_15px_rgba(16,185,129,0.3)] disabled:shadow-none"
           >
-            {isUploading || isProcessing ? 'Processing...' : 'Upload to AWS'}
+            {busy ? 'Working…' : 'Upload to AWS'}
           </button>
           <button
             onClick={handleVisualize}
-            disabled={!apiKey || isProcessing}
+            disabled={!api || busy || connecting}
             className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 disabled:bg-zinc-900 disabled:text-zinc-600 text-sm font-medium rounded-lg transition-colors border border-zinc-700"
           >
             Visualize Previous Run
@@ -448,13 +410,11 @@ const App: React.FC = () => {
                   ref={videoRef}
                   src={videoUrl}
                   className="w-full h-full object-contain"
-                  onTimeUpdate={handleTimeUpdate}
                   controls
                 />
-                <canvas
-                  ref={canvasRef}
-                  className="absolute inset-0 pointer-events-none"
-                />
+                {poseData && poseKeys?.length ? (
+                  <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
+                ) : null}
               </>
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center text-zinc-600 border-2 border-dashed border-zinc-800 m-4 rounded-xl">
@@ -466,16 +426,13 @@ const App: React.FC = () => {
             )}
           </div>
 
-          {inferenceResult && (
-            <div className="bg-zinc-900 p-6 rounded-2xl border border-zinc-800">
-              <div className="flex justify-between items-center mb-4">
-                <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                  Temporal Exertion Sequence
-                </h3>
-              </div>
-              <Timeline reserved={true} />
-            </div>
+          {vlmAnnotation && (
+            <Timeline
+              annotation={vlmAnnotation}
+              onSeek={videoUrl ? seconds => {
+                if (videoRef.current) videoRef.current.currentTime = seconds;
+              } : undefined}
+            />
           )}
 
           {/* Status Blocks */}
@@ -488,92 +445,116 @@ const App: React.FC = () => {
 
         {/* Right Column - Metrics & Model Selection */}
         <div className="lg:col-span-5 space-y-6">
-          {/* Model Selection */}
-          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6">
-            <h3 className="text-sm font-bold uppercase tracking-widest text-zinc-400 mb-4">
-              Available Models
-            </h3>
-            <ModelSelector
-              models={availableModels}
-              selectedVersion={selectedVersion}
-              onSelect={setSelectedVersion}
-              disabled={isUploading || isProcessing}
+          <form onSubmit={connect} className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4">
+            <h2 className="text-sm font-bold uppercase tracking-widest text-zinc-400">HAL API connection</h2>
+            <fieldset disabled={busy || connecting} className="space-y-3 disabled:opacity-70">
+              <div className="grid grid-cols-2 gap-3">
+                <label className="text-xs text-zinc-400">
+                  Stack
+                  <select
+                    value={stack}
+                    onChange={event => {
+                      const next = event.target.value as ApiStack;
+                      setStack(next);
+                      setOrganization(ORGANIZATIONS[next]);
+                      setApiKey('');
+                      resetConnection();
+                    }}
+                    className="mt-1 block w-full p-2 text-sm text-white rounded-lg border border-zinc-700 bg-zinc-950"
+                  >
+                    <option value="prod">Production</option>
+                    <option value="dev">Development</option>
+                  </select>
+                </label>
+                <label className="text-xs text-zinc-400">
+                  Organization
+                  <input
+                    required
+                    value={organization}
+                    onChange={event => {
+                      setOrganization(event.target.value);
+                      resetConnection();
+                    }}
+                    className="mt-1 block w-full p-2 text-sm text-white rounded-lg border border-zinc-700 bg-zinc-950"
+                  />
+                </label>
+              </div>
+              <label className="block text-xs text-zinc-400">
+                {stack === 'prod' ? 'Production or demo API key' : 'Development API key'}
+                <input
+                  type="password"
+                  required
+                  autoComplete="off"
+                  value={apiKey}
+                  onChange={event => {
+                    setApiKey(event.target.value);
+                    resetConnection();
+                  }}
+                  className="mt-1 block w-full p-2 text-sm text-white rounded-lg border border-zinc-700 bg-zinc-950"
+                />
+              </label>
+              <button type="submit" className="rounded-lg bg-zinc-700 hover:bg-zinc-600 px-4 py-2 text-sm font-medium">
+                {api ? 'Refresh models' : 'Connect'}
+              </button>
+            </fieldset>
+            {connectionMessage && <p role="status" className="text-sm text-zinc-300">{connectionMessage}</p>}
+            {availableModels.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-widest text-zinc-400">Inference model</h3>
+                <ModelSelector
+                  models={availableModels}
+                  selectedVersion={selectedVersion}
+                  onSelect={setSelectedVersion}
+                  disabled={busy || connecting}
+                />
+              </div>
+            )}
+          </form>
+
+          {vlmAnnotation && (
+            <MetricCard
+              label="Bounded Sigmoid HAL"
+              value={vlmAnnotation.hal_score?.toFixed(2) ?? 'N/A'}
+              color="text-emerald-400"
+              subtitle={subject?.side_detected ? `Analyzed hand: ${subject.side_detected}` : undefined}
             />
-          </div>
+          )}
 
-          {/* Metrics */}
-          {subject && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-2 gap-4">
-                <MetricCard
-                  label="Right HAL"
-                  value={subject.right_prediction ?? 'N/A'}
-                  color={
-                    typeof subject.right_prediction === 'number' && subject.right_prediction > 6.5
-                      ? 'text-red-400'
-                      : 'text-emerald-400'
-                  }
-                  subtitle={`Confidence: ${((subject.right_confidence || 0) * 100).toFixed(0)}% | ${subject.right_metrics?.n_reps ?? 0} reps | DC: ${(subject.right_metrics?.duty_cycle ?? 0).toFixed(1)} | Freq: ${(subject.right_metrics?.frequency_hz ?? 0).toFixed(1)} Hz`}
-                  trend={
-                    typeof subject.right_prediction === 'number' && subject.right_prediction > 6.5
-                      ? 'EXCEEDS TLV'
-                      : 'SAFE'
-                  }
-                />
-                <MetricCard
-                  label="Left HAL"
-                  value={subject.left_prediction ?? 'N/A'}
-                  color={
-                    typeof subject.left_prediction === 'number' && subject.left_prediction > 6.5
-                      ? 'text-red-400'
-                      : 'text-blue-400'
-                  }
-                  subtitle={`Confidence: ${((subject.left_confidence || 0) * 100).toFixed(0)}% | ${subject.left_metrics?.n_reps ?? 0} reps | DC: ${(subject.left_metrics?.duty_cycle ?? 0).toFixed(1)} | Freq: ${(subject.left_metrics?.frequency_hz ?? 0).toFixed(1)} Hz`}
-                  trend={
-                    typeof subject.left_prediction === 'number' && subject.left_prediction > 6.5
-                      ? 'EXCEEDS TLV'
-                      : 'SAFE'
-                  }
-                />
-              </div>
+          {subject && !vlmAnnotation && (
+            <div className="grid grid-cols-2 gap-4">
+              <MetricCard
+                label="Right HAL"
+                value={subject.right_prediction ?? subject.right_metrics?.hal_score ?? 'N/A'}
+                color="text-emerald-400"
+                subtitle={handDetails(subject.right_confidence, subject.right_metrics)}
+              />
+              <MetricCard
+                label="Left HAL"
+                value={subject.left_prediction ?? subject.left_metrics?.hal_score ?? 'N/A'}
+                subtitle={handDetails(subject.left_confidence, subject.left_metrics)}
+              />
+            </div>
+          )}
 
-              <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6">
-                <h4 className="text-xs font-bold uppercase tracking-widest text-zinc-400 mb-4">
-                  Video Metadata
-                </h4>
-                <div className="grid grid-cols-2 gap-3 text-sm">
-                  <div>
-                    <div className="text-zinc-500 text-xs">Resolution</div>
-                    <div className="text-white font-mono">
-                      {inferenceResult.video_metadata.width} × {inferenceResult.video_metadata.height}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-zinc-500 text-xs">FPS</div>
-                    <div className="text-white font-mono">{inferenceResult.video_metadata.fps.toFixed(2)}</div>
-                  </div>
-                  <div>
-                    <div className="text-zinc-500 text-xs">Total Frames</div>
-                    <div className="text-white font-mono">{inferenceResult.video_metadata.total_frames}</div>
-                  </div>
-                  <div>
-                    <div className="text-zinc-500 text-xs">Version</div>
-                    <div className="text-white font-mono">{inferenceResult.version}</div>
-                  </div>
-                </div>
-              </div>
-
-              {inferenceResult.warnings && inferenceResult.warnings.length > 0 && (
-                <div className="bg-yellow-900/20 border border-yellow-500/50 rounded-xl p-4">
-                  <div className="text-yellow-400 text-xs font-bold uppercase tracking-wider mb-2">
-                    ⚠️ Warnings
-                  </div>
-                  <div className="text-yellow-300 text-sm space-y-1">
-                    {inferenceResult.warnings.map((warning, idx) => (
-                      <div key={idx}>• {warning}</div>
-                    ))}
-                  </div>
-                </div>
+          {inferenceResult && (
+            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-3">
+              <h3 className="text-xs font-bold uppercase tracking-widest text-zinc-400">Result details</h3>
+              <dl className="grid grid-cols-2 gap-3 text-sm">
+                <div><dt className="text-zinc-500">Version</dt><dd>{inferenceResult.version}</dd></div>
+                {metadata?.width && metadata.height ? (
+                  <div><dt className="text-zinc-500">Resolution</dt><dd>{metadata.width} × {metadata.height}</dd></div>
+                ) : null}
+                {typeof metadata?.fps === 'number' && (
+                  <div><dt className="text-zinc-500">FPS</dt><dd>{metadata.fps.toFixed(2)}</dd></div>
+                )}
+                {typeof metadata?.total_frames === 'number' && (
+                  <div><dt className="text-zinc-500">Total frames</dt><dd>{metadata.total_frames}</dd></div>
+                )}
+              </dl>
+              {Boolean(inferenceResult.warnings?.length) && (
+                <ul className="text-yellow-300 text-sm list-disc pl-5">
+                  {inferenceResult.warnings?.map((warning, index) => <li key={index}>{warning}</li>)}
+                </ul>
               )}
             </div>
           )}
@@ -581,7 +562,7 @@ const App: React.FC = () => {
           {/* Logs */}
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
             <div className="p-4 border-b border-zinc-800 bg-zinc-800/50">
-              <h4 className="text-xs font-bold uppercase tracking-widest text-zinc-400">Live API Logs</h4>
+              <h4 className="text-xs font-bold uppercase tracking-widest text-zinc-400">Activity log</h4>
             </div>
             <div className="max-h-64 overflow-y-auto p-4 bg-zinc-950 font-mono text-xs text-zinc-400 space-y-1">
               {logs.length === 0 ? (

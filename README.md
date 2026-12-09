@@ -1,30 +1,19 @@
 # HAL Web Demo
 
-Industrial Hand Activity Level Analyzer - A modern React application for analyzing hand activity and ergonomic risk in industrial settings.
+A React and TypeScript browser demo for the HAL Inference API. Vite builds the static site for GitHub Pages.
 
 ## Features
 
-- 🎥 **Video Upload & Analysis**: Upload videos to AWS for HAL analysis
-- 📊 **Real-time Metrics**: View Hand Activity Level (HAL) scores, frequency, and duty cycle
-- 🔍 **Pose Visualization**: Real-time keypoint overlay on video playback
-- 🏥 **Safety Assessment**: Immediate feedback on ACGIH TLV compliance
-- 🔄 **Previous Run Visualization**: Load and visualize results from previous analyses by GUID
-- 🎨 **Modern UI**: Clean, dark-themed interface with Tailwind CSS
-
-## Tech Stack
-
-- **React 19** with TypeScript
-- **Vite** for blazing-fast development
-- **Tailwind CSS** for modern styling
-- **AWS API Integration** for video processing
+- Upload an MP4, poll the job, and retrieve the inference result over presigned S3 URLs.
+- Load a result by GUID from its original stack and organization.
+- View per-hand HAL and pose overlays for pose results. For VLM results, view Bounded Sigmoid HAL and timestamped Work and Elements annotations.
 
 ## Getting Started
 
 ### Prerequisites
 
-- Node.js 18+ 
-- npm or yarn
-- HAL API key
+- Node.js 20 or newer and npm
+- A HAL API key for the stack you intend to use
 
 ### Installation
 
@@ -44,19 +33,7 @@ npm run preview
 
 ### Deployment to GitHub Pages
 
-```bash
-# Deploy to GitHub Pages
-npm run deploy
-```
-
-Make sure to update the `base` in `vite.config.ts` to match your repository name:
-
-```typescript
-export default defineConfig({
-  base: '/your-repo-name/',
-  // ...
-});
-```
+A push to `main` starts the [Pages workflow](.github/workflows/deploy.yaml). It builds the Vite bundle and deploys `dist` to GitHub Pages. The Vite base path is `/hal-web-demo/`.
 
 ## Project Structure
 
@@ -67,7 +44,7 @@ hal-web-demo/
 │   │   ├── MetricCard.tsx       # Metric display component
 │   │   ├── ModelSelector.tsx    # Model version selector
 │   │   ├── StatusBlock.tsx      # Status message display
-│   │   └── Timeline.tsx         # Timeline placeholder
+│   │   └── Timeline.tsx         # Work and Elements intervals
 │   ├── services/
 │   │   └── api.ts               # AWS API service layer
 │   ├── App.tsx                  # Main application component
@@ -83,25 +60,21 @@ hal-web-demo/
 
 ## Usage
 
-1. **Enter API Key**: On first load, you'll be prompted to enter your HAL API key
-2. **Select Video**: Click "Select Video" to choose a video file
-3. **Choose Model**: Select from available model versions
-4. **Upload**: Click "Upload to AWS" to start processing
-5. **View Results**: Once complete, view HAL scores and pose visualizations
-6. **Visualize Previous**: Use "Visualize Previous Run" with a GUID to load past results
+1. Select **Production** or **Development**, enter the organization and a matching API key, and select **Connect**.
+2. Select an MP4 and the inference model. The health response selects the default model, currently `0.7.0` on both stacks.
+3. Select **Upload to AWS**. Keep the job GUID if you want to open the result again.
+4. To open an existing result, reconnect to its original stack and organization, then select **Visualize Previous Run** and enter the GUID. Select the original MP4 for video playback and pose overlays.
 
-## API Integration
+## HAL API v2 routing
 
-The app integrates with the HAL AWS API:
+| Stack | Route prefix | Default organization in this demo | Key |
+| --- | --- | --- | --- |
+| Production | Omitted | `dev` | Production or demo |
+| Development | `/dev` | `ergofactor` | Development |
 
-- `GET /health` - Check available model endpoints
-- `GET /upload/dev/{filename}` - Get presigned S3 upload URL
-- `GET /status/dev/{guid}` - Check processing status
-- `GET /download/dev/{guid}` - Download inference results
+The organization is editable. The production default preserves the demo's existing `/upload/dev/{filename}` route. A development upload uses `/dev/upload/{org}/{filename}`. The browser sends the key to HAL API calls and sends uploaded bytes or fetches results directly at the returned S3 URLs.
 
-## Features Reserved for Future
-
-- **Temporal Exertion Timeline**: Event timeline visualization (waiting for AWS response data)
+The demo calls `GET /health`, `GET /upload/{org}/{filename}`, `GET /status/{org}/{guid}`, and `GET /download/{org}/{guid}` under the selected prefix. It sends `x-api-version` on upload initialization and retries `409 RESULT_NOT_READY` after the server's delay. Development-only models appear when the development health endpoint advertises them. Pre-migration GUIDs were archived.
 
 ## License
 
