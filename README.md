@@ -6,7 +6,7 @@ A React and TypeScript browser demo for the HAL Inference API. Vite builds the s
 
 - Upload an MP4, poll the job, and retrieve the inference result over presigned S3 URLs.
 - Load a result by GUID from its original stack and organization.
-- View per-hand HAL and pose overlays for pose results. For 0.8.x VLM results, view Bounded Sigmoid HAL and a two-lane Work and Elements timeline below the video. Select an interval to seek when the original clip is loaded.
+- View per-hand HAL, pose overlays, wrist trails, and video-aligned motion plots for 0.7.x results. For 0.8.x VLM results, view Bounded Sigmoid HAL and a two-lane Work and Elements timeline below the video. Select an interval to seek when the original clip is loaded.
 
 ## Getting Started
 

@@ -16,6 +16,8 @@ export interface HandMetrics {
   dominant_freq?: number;
 }
 
+export type PoseGap = [startFrame: number, endFrameExclusive: number, state: 0 | 1];
+
 export interface Subject {
   subject_id?: number;
   track_id?: number;
@@ -27,6 +29,7 @@ export interface Subject {
   track_length?: number;
   pose_keys?: string[];
   pose_df?: Record<string, (number | null)[]>;
+  pose_gaps?: Record<string, PoseGap[]>;
   left_metrics?: HandMetrics;
   right_metrics?: HandMetrics;
   vlm_annotation?: VlmAnnotation;
@@ -47,8 +50,9 @@ export interface InferenceResult {
   version: string;
   status?: string;
   message?: string;
-  warnings?: string[];
+  warnings?: (string | { code?: string; message?: string })[];
   video_metadata?: VideoMetadata;
+  performance?: { source_duration_seconds?: number };
   subjects?: Subject[];
 }
 

@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ApiStack, EndpointInfo, HandMetrics, InferenceResult } from './types';
 import { HALAPIService, HealthUnavailableError } from './services/api';
 import MetricCard from './components/MetricCard';
 import StatusBlock from './components/StatusBlock';
 import ModelSelector from './components/ModelSelector';
 import Timeline from './components/Timeline';
+import WristMotionPanel from './components/WristMotionPanel';
+import { drawWristTrails, getWristMotion } from './services/wristMotion';
 
 const ORGANIZATIONS: Record<ApiStack, string> = { prod: 'dev', dev: 'ergofactor' };
 const DEFAULT_VERSION = '0.7.0';
@@ -16,9 +18,9 @@ const DOCUMENTED_MODELS: Record<ApiStack, EndpointInfo[]> = {
 function handDetails(confidence?: number | null, metrics?: HandMetrics) {
   const details = [];
   if (typeof confidence === 'number') details.push(`Confidence: ${(confidence * 100).toFixed(0)}%`);
-  if (typeof metrics?.n_reps === 'number') details.push(`${metrics.n_reps} reps`);
-  if (typeof metrics?.duty_cycle === 'number') details.push(`Duty cycle: ${metrics.duty_cycle.toFixed(1)}`);
-  if (typeof metrics?.frequency_hz === 'number') details.push(`${metrics.frequency_hz.toFixed(1)} Hz`);
+  if (typeof metrics?.n_reps === 'number') details.push(`${metrics.n_reps} ${metrics.n_reps === 1 ? 'rep' : 'reps'}`);
+  if (typeof metrics?.duty_cycle === 'number') details.push(`Duty cycle: ${(metrics.duty_cycle * 100).toFixed(1)}%`);
+  if (typeof metrics?.frequency_hz === 'number') details.push(`${metrics.frequency_hz.toFixed(2)} Hz`);
   return details.join(' | ');
 }
 
@@ -49,6 +51,7 @@ const App: React.FC = () => {
   const poseData = subject?.pose_df;
   const poseKeys = subject?.pose_keys;
   const vlmAnnotation = inferenceResult?.version?.startsWith('0.8.') ? subject?.vlm_annotation : undefined;
+  const wristMotion = useMemo(() => getWristMotion(inferenceResult), [inferenceResult]);
 
   useEffect(() => {
     if (!videoFile) {
@@ -246,7 +249,7 @@ const App: React.FC = () => {
       resize.disconnect();
       stopRenderLoop();
     };
-  }, [videoUrl, poseData, poseKeys, metadata]);
+  }, [videoUrl, poseData, poseKeys, metadata, wristMotion]);
 
   const drawKeypoints = () => {
     if (!videoRef.current || !canvasRef.current || !poseKeys?.length || !poseData) {
@@ -300,6 +303,8 @@ const App: React.FC = () => {
         (pose.Box_Y2 - pose.Box_Y1) * scaleY
       );
     }
+
+    if (wristMotion) drawWristTrails(ctx, wristMotion, frame, scaleX, scaleY);
 
     // Draw joints
     const joints = [
@@ -442,6 +447,10 @@ const App: React.FC = () => {
             )}
           </div>
 
+          {wristMotion && (
+            <WristMotionPanel motion={wristMotion} videoRef={videoRef} videoUrl={videoUrl} />
+          )}
+
           {vlmAnnotation && (
             <Timeline
               annotation={vlmAnnotation}
@@ -575,7 +584,10 @@ const App: React.FC = () => {
               </dl>
               {Boolean(inferenceResult.warnings?.length) && (
                 <ul className="text-yellow-300 text-sm list-disc pl-5">
-                  {inferenceResult.warnings?.map((warning, index) => <li key={index}>{warning}</li>)}
+                  {inferenceResult.warnings?.map((warning, index) => {
+                    const message = typeof warning === 'string' ? warning : warning?.message || warning?.code;
+                    return message ? <li key={index}>{message}</li> : null;
+                  })}
                 </ul>
               )}
             </div>

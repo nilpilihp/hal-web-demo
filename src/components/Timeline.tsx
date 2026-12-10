@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
 import type { RefObject } from 'react';
 import type { VlmAnnotation } from '../types';
+import { useVideoPlayback } from '../hooks/useVideoPlayback';
 
 interface TimelineProps {
   annotation: VlmAnnotation;
@@ -21,20 +21,7 @@ const positiveDuration = (value?: number): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0;
 
 export default function Timeline({ annotation, resultDuration, videoRef, videoUrl }: TimelineProps) {
-  const [playback, setPlayback] = useState({ duration: 0, time: 0 });
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !videoUrl) return;
-
-    const update = () => setPlayback(video.readyState >= 1 && positiveDuration(video.duration)
-      ? { duration: video.duration, time: video.currentTime }
-      : { duration: 0, time: 0 });
-    const events = ['loadedmetadata', 'durationchange', 'timeupdate', 'seeking', 'emptied'];
-    events.forEach(event => video.addEventListener(event, update));
-    update();
-    return () => events.forEach(event => video.removeEventListener(event, update));
-  }, [videoRef, videoUrl]);
+  const playback = useVideoPlayback(videoRef, videoUrl);
 
   const work: Interval[] = (annotation.work ?? []).map(([start, end]) => ({ start, end, label: 'Work' }));
   const elements: Interval[] = (annotation.elements ?? []).map(([start, end, label, onset]) => ({
@@ -42,14 +29,10 @@ export default function Timeline({ annotation, resultDuration, videoRef, videoUr
   }));
   const validInterval = ({ start, end }: Interval) => Number.isFinite(start) && Number.isFinite(end) && end > Math.max(start, 0);
   const lastEnd = [...work, ...elements].filter(validInterval).reduce((latest, interval) => Math.max(latest, interval.end), 0);
-  const canSeek = Boolean(videoUrl) && positiveDuration(playback.duration);
-  const duration = [annotation.duration_s, resultDuration, canSeek ? playback.duration : 0, lastEnd]
+  const { canSeek, seek } = playback;
+  const duration = [annotation.duration_s, resultDuration, playback.duration, lastEnd]
     .find(positiveDuration) ?? 0;
   const percent = (seconds: number) => `${Math.max(0, Math.min(1, seconds / duration)) * 100}%`;
-  const seek = (seconds: number) => {
-    if (!canSeek || !videoRef.current) return;
-    videoRef.current.currentTime = Math.min(playback.duration, Math.max(0, seconds));
-  };
 
   const lanes = [
     { name: 'Work', intervals: work, color: 'bg-emerald-400 text-emerald-950' },
