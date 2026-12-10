@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { RefObject } from 'react';
 
 export function useVideoPlayback(videoRef: RefObject<HTMLVideoElement | null>, videoUrl: string | null) {
-  const [playback, setPlayback] = useState({ duration: 0, time: 0, source: '' });
+  const [playback, setPlayback] = useState({ duration: 0, time: 0, source: '', playing: false });
 
   useEffect(() => {
     const video = videoRef.current;
@@ -11,9 +11,14 @@ export function useVideoPlayback(videoRef: RefObject<HTMLVideoElement | null>, v
     const update = () => {
       const ready = video.currentSrc === videoUrl && video.readyState >= 1
         && Number.isFinite(video.duration) && video.duration > 0;
-      setPlayback({ duration: ready ? video.duration : 0, time: ready ? video.currentTime : 0, source: videoUrl });
+      setPlayback({
+        duration: ready ? video.duration : 0,
+        time: ready ? video.currentTime : 0,
+        source: videoUrl,
+        playing: ready && !video.paused && !video.ended,
+      });
     };
-    const events = ['loadedmetadata', 'durationchange', 'timeupdate', 'seeking', 'seeked', 'emptied'];
+    const events = ['loadedmetadata', 'durationchange', 'timeupdate', 'seeking', 'seeked', 'emptied', 'play', 'pause', 'ended'];
     events.forEach(event => video.addEventListener(event, update));
     update();
     return () => events.forEach(event => video.removeEventListener(event, update));
@@ -25,5 +30,11 @@ export function useVideoPlayback(videoRef: RefObject<HTMLVideoElement | null>, v
     if (!canSeek || !video || video.currentSrc !== videoUrl) return;
     video.currentTime = Math.min(playback.duration, Math.max(0, seconds));
   };
-  return { time: canSeek ? playback.time : 0, duration: canSeek ? playback.duration : 0, canSeek, seek };
+  return {
+    time: canSeek ? playback.time : 0,
+    duration: canSeek ? playback.duration : 0,
+    playing: canSeek && playback.playing,
+    canSeek,
+    seek,
+  };
 }

@@ -4,8 +4,10 @@ import { HALAPIService, HealthUnavailableError } from './services/api';
 import MetricCard from './components/MetricCard';
 import StatusBlock from './components/StatusBlock';
 import ModelSelector from './components/ModelSelector';
+import PoseLinkagePanel from './components/PoseLinkagePanel';
 import Timeline from './components/Timeline';
 import WristMotionPanel from './components/WristMotionPanel';
+import { getPoseLinkage } from './services/poseLinkage';
 import { drawWristTrails, getWristMotion } from './services/wristMotion';
 
 const ORGANIZATIONS: Record<ApiStack, string> = { prod: 'dev', dev: 'ergofactor' };
@@ -36,6 +38,7 @@ const App: React.FC = () => {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [inferenceResult, setInferenceResult] = useState<InferenceResult | null>(null);
+  const [resultVideoFile, setResultVideoFile] = useState<File | null>(null);
   const [availableModels, setAvailableModels] = useState<EndpointInfo[]>([]);
   const [selectedVersion, setSelectedVersion] = useState('');
   const [uploadMessage, setUploadMessage] = useState('Select an MP4 to upload.');
@@ -52,6 +55,7 @@ const App: React.FC = () => {
   const poseKeys = subject?.pose_keys;
   const vlmAnnotation = inferenceResult?.version?.startsWith('0.8.') ? subject?.vlm_annotation : undefined;
   const wristMotion = useMemo(() => getWristMotion(inferenceResult), [inferenceResult]);
+  const poseLinkage = useMemo(() => getPoseLinkage(inferenceResult), [inferenceResult]);
 
   useEffect(() => {
     if (!videoFile) {
@@ -131,11 +135,12 @@ const App: React.FC = () => {
     setStatusMessage('Video ready to upload.');
   };
 
-  const loadResult = async (client: HALAPIService, guid: string) => {
+  const loadResult = async (client: HALAPIService, guid: string, sourceVideo: File | null = null) => {
     const result = await client.downloadResults(guid, seconds => {
       setDownloadMessage(`Result pending. Retrying in ${seconds} seconds…`);
     });
     if (result.status === 'error') throw new Error(result.message || 'Inference failed.');
+    setResultVideoFile(sourceVideo);
     setInferenceResult(result);
     setStatusMessage(`Job complete. GUID: ${guid}\n${stack === 'prod' ? 'Production' : 'Development'} / ${organization.trim()}`);
     setDownloadMessage(result.subjects?.length
@@ -164,7 +169,7 @@ const App: React.FC = () => {
         addLog(`Status check ${attempt}: ${status.status}.`);
       });
       setDownloadMessage('Downloading results…');
-      await loadResult(api, job.guid);
+      await loadResult(api, job.guid, videoFile);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Analysis failed.';
       if (!uploaded) setUploadMessage('Upload stopped.');
@@ -424,7 +429,8 @@ const App: React.FC = () => {
       <main className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8">
         {/* Left Column - Video & Timeline */}
         <div className="lg:col-span-7 space-y-6">
-          <div className="relative aspect-video bg-zinc-900 rounded-2xl overflow-hidden border border-zinc-800 shadow-2xl">
+          <div hidden={!videoUrl && Boolean(poseLinkage)}
+            className="relative aspect-video bg-zinc-900 rounded-2xl overflow-hidden border border-zinc-800 shadow-2xl">
             {videoUrl ? (
               <>
                 <video
@@ -446,6 +452,11 @@ const App: React.FC = () => {
               </div>
             )}
           </div>
+
+          {poseLinkage && (
+            <PoseLinkagePanel linkage={poseLinkage} videoRef={videoRef}
+              videoUrl={resultVideoFile === videoFile ? videoUrl : null} />
+          )}
 
           {wristMotion && (
             <WristMotionPanel motion={wristMotion} videoRef={videoRef} videoUrl={videoUrl} />

@@ -6,7 +6,7 @@ A React and TypeScript browser demo for the HAL Inference API. Vite builds the s
 
 - Upload an MP4, poll the job, and retrieve the inference result over presigned S3 URLs.
 - Load a result by GUID from its original stack and organization.
-- View per-hand HAL, pose overlays, wrist trails, and video-aligned motion plots for 0.7.x results. For 0.8.x VLM results, view Bounded Sigmoid HAL and a two-lane Work and Elements timeline below the video. Select an interval to seek when the original clip is loaded.
+- View per-hand HAL, a playable shoulder–elbow–wrist linkage, and wrist-motion plots for 0.7.x results. The linkage follows the video for a new upload and can play from the result alone. For 0.8.x VLM results, view Bounded Sigmoid HAL and a two-lane Work and Elements timeline below the video. Select an interval to seek when the original clip is loaded.
 
 ## Getting Started
 
@@ -63,7 +63,7 @@ hal-web-demo/
 1. Select **Production** or **Development**, enter the organization and a matching API key, and select **Connect**.
 2. Select an MP4 and the inference model. The health response selects the default model, currently `0.7.0` on both stacks. If health is unavailable, **Use documented models** offers the known versions while the job routes still validate your key.
 3. Select **Upload to AWS**. Keep the job GUID if you want to open the result again.
-4. To open an existing result, reconnect to its original stack and organization, then select **Visualize Previous Run** and enter the GUID. Select the original MP4 for video playback and pose overlays.
+4. To open an existing result, reconnect to its original stack and organization, then select **Visualize Previous Run** and enter the GUID. The 0.7.x linkage plays directly from the result. To pair a previous run with a video overlay, select its original MP4 before looking up the GUID.
 
 ## HAL API v2 routing
 
